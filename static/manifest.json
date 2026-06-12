@@ -1,21 +1,21 @@
 {
   "id": "./",
-  "name": "Hermes",
-  "short_name": "Hermes",
-  "description": "Hermes AI Agent Web UI",
+  "name": "Riley",
+  "short_name": "Riley",
+  "description": "Riley AI Agent Workspace",
   "start_url": "./?source=pwa",
   "scope": "./",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
-  "background_color": "#0D0D1A",
-  "theme_color": "#0D0D1A",
+  "background_color": "#F8FBF7",
+  "theme_color": "#F2F7EF",
   "orientation": "portrait-primary",
   "categories": ["productivity", "utilities"],
   "shortcuts": [
     {
       "name": "New conversation",
       "short_name": "New chat",
-      "description": "Open Hermes ready for a new chat",
+      "description": "Open Riley ready for a new chat",
       "url": "./?source=pwa&action=new-chat",
       "icons": [
         {

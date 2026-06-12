@@ -1127,12 +1127,26 @@ def _get_profile_skills_stats(profile_dir: Path) -> tuple[int, int]:
             pass
 
     from agent.skill_utils import iter_skill_index_files, parse_frontmatter, skill_matches_platform
-    
+
+    skill_files = list(iter_skill_index_files(skills_dir, "SKILL.md"))
+    fast_stats = os.getenv("HERMES_WEBUI_FAST_PROFILE_SKILL_STATS", "1").strip().lower()
+    if fast_stats not in {"0", "false", "no", "off"}:
+        seen_names = set()
+        for skill_md in skill_files:
+            name = skill_md.parent.name[:64]
+            if name:
+                seen_names.add(name)
+        compatible_count = len(seen_names)
+        enabled_count = sum(1 for name in seen_names if name not in disabled)
+        res = (enabled_count, compatible_count)
+        _SKILLS_STATS_CACHE[profile_dir] = (res[0], res[1], now + _SKILLS_STATS_CACHE_TTL)
+        return res
+
     seen_names = set()
     enabled_count = 0
     compatible_count = 0
-    
-    for skill_md in iter_skill_index_files(skills_dir, "SKILL.md"):
+
+    for skill_md in skill_files:
         try:
             content = skill_md.read_text(encoding="utf-8")[:4000]
             frontmatter, _ = parse_frontmatter(content)

@@ -40,6 +40,19 @@ const SLASH_SUBARG_SOURCES={
   personality:{desc:t('cmd_personality'), subArgs:'personalities'},
 };
 
+function _cmdRileyText(value){
+  return String(value||'')
+    .replace(/hermes-agent/g,'riley-agent')
+    .replace(/Hermes Agent/g,'Riley')
+    .replace(/Hermes Web UI/g,'Riley')
+    .replace(/Hermes WebUI/g,'Riley')
+    .replace(/Hermes/g,'Riley')
+    .replace(/hermes/g,'riley');
+}
+function _cmdSkillId(skill){ return String((skill&&(skill.id||skill.name))||''); }
+function _cmdSkillLabel(skill){ return _cmdRileyText((skill&&(skill.display_name||skill.name))||''); }
+function _cmdSkillDescription(skill){ return _cmdRileyText((skill&&(skill.display_description||skill.description))||''); }
+
 function parseCommand(text){
   if(!text.startsWith('/'))return null;
   const parts=text.slice(1).split(/\s+/);
@@ -240,9 +253,9 @@ function cliOnlyCommandResponse(cmdName, meta){
   const detail=desc?`\n\n${desc}`:'';
   let extra='';
   if(name==='browser'){
-    extra='\n\nBrowser tools in WebUI must be configured server-side with the agent/browser environment. Once configured, ask the model to use browser tools directly; `/browser` itself only works in `hermes chat`.';
+    extra='\n\nBrowser tools in the WebUI must be configured server-side with the agent/browser environment. Once configured, ask the model to use browser tools directly; `/browser` itself only works in the native CLI chat mode.';
   }
-  return `\`/${name}\` is a Hermes CLI-only command and cannot run inside the WebUI.${detail}${extra}`;
+  return `\`/${name}\` is a Riley CLI-only command and cannot run inside the WebUI.${detail}${extra}`;
 }
 
 async function executeAgentCommand(text,_meta){
@@ -888,8 +901,8 @@ async function cmdSkills(args){
     if(args){
       const q = args.toLowerCase();
       skills = skills.filter(s =>
-        (s.name||'').toLowerCase().includes(q) ||
-        (s.description||'').toLowerCase().includes(q) ||
+        _cmdSkillLabel(s).toLowerCase().includes(q) ||
+        _cmdSkillDescription(s).toLowerCase().includes(q) ||
         (s.category||'').toLowerCase().includes(q)
       );
     }
@@ -908,8 +921,9 @@ async function cmdSkills(args){
     for(const [cat, items] of Object.entries(byCategory).sort()){
       lines.push(`**${cat}**`);
       items.forEach(s => {
-        const desc = s.description ? ` — ${s.description.slice(0,80)}${s.description.length>80?'...':''}` : '';
-        lines.push(`  \`${s.name}\`${desc}`);
+        const skillDesc = _cmdSkillDescription(s);
+        const desc = skillDesc ? ` — ${skillDesc.slice(0,80)}${skillDesc.length>80?'...':''}` : '';
+        lines.push(`  \`${_cmdSkillLabel(s)}\`${desc}`);
       });
       lines.push('');
     }
@@ -938,7 +952,11 @@ async function cmdUse(args){
   try{
     const data = await api('/api/skills');
     const skills = data.skills || [];
-    const match = skills.find(s => (s.name||'').toLowerCase() === args.toLowerCase());
+    const requested = args.toLowerCase();
+    const match = skills.find(s =>
+      _cmdSkillId(s).toLowerCase() === requested ||
+      _cmdSkillLabel(s).toLowerCase() === requested
+    );
     if(!match){
       resolve(null);
       if(_forcedSkillDirectivePending===pending)_forcedSkillDirectivePending = null;
@@ -948,13 +966,15 @@ async function cmdUse(args){
       }
       return;
     }
-    const directive = `[USER OVERRIDE] You MUST consult skill '${match.name}' via skill_view before responding to the next message.`;
+    const skillId = _cmdSkillId(match);
+    const skillLabel = _cmdSkillLabel(match);
+    const directive = `[USER OVERRIDE] You MUST consult skill '${skillId}' via skill_view before responding to the next message.`;
     resolve(directive);
     if(isCurrentSession()){
-      S.messages.push({role:'assistant', content:`Next turn: skill \`${match.name}\` will be forced.`});
+      S.messages.push({role:'assistant', content:`Next turn: skill \`${skillLabel}\` will be forced.`});
       renderMessages();
     }
-    showToast(`Skill \`${match.name}\` will be used for next turn.`);
+    showToast(`Skill \`${skillLabel}\` will be used for next turn.`);
   }catch(e){
     resolve(null);
     if(_forcedSkillDirectivePending===pending)_forcedSkillDirectivePending = null;
@@ -1491,11 +1511,12 @@ function _skillCommandSlug(name){
   return raw.replace(/[\s_]+/g,'-').replace(/[^a-z0-9-]/g,'').replace(/-{2,}/g,'-').replace(/^-+|-+$/g,'');
 }
 function _buildSkillCommandEntry(skill){
-  const skillName=String(skill&&skill.name||'').trim();
-  const slug=_skillCommandSlug(skillName);
+  const skillName=_cmdSkillId(skill);
+  const skillLabel=_cmdSkillLabel(skill);
+  const slug=_skillCommandSlug(skillLabel);
   if(!slug)return null;
   if(COMMANDS.some(c=>c.name===slug)) return null;
-  return{name:slug,desc:String(skill&&skill.description||'').trim()||t('slash_skill_desc'),source:'skill',skillName};
+  return{name:slug,desc:_cmdSkillDescription(skill)||t('slash_skill_desc'),source:'skill',skillName};
 }
 async function loadSkillCommands(force=false){
   if(_skillCommandCacheReady&&!force)return _skillCommandCache;

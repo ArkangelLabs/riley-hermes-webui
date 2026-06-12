@@ -394,6 +394,19 @@ ensure_hindsight_client_docker_dependency() {
   fi
 }
 
+ensure_honcho_client_docker_dependency() {
+  # Keep this outside the .deps_installed fast-restart guard so existing
+  # two-container Docker venvs self-heal when Honcho is enabled later.
+  _honcho_client_requirement="honcho-ai>=2.0.1,<3"
+  echo ""; echo "== Checking Honcho memory provider dependency"
+  if uv pip show honcho-ai >/dev/null 2>&1; then
+    echo "-- honcho-ai already installed"
+  else
+    echo "-- Installing ${_honcho_client_requirement} for Honcho memory provider support"
+    uv pip install "${_honcho_client_requirement}" --trusted-host pypi.org --trusted-host files.pythonhosted.org || error_exit "Failed to install honcho-ai"
+  fi
+}
+
 if [ -f /app/venv/.deps_installed ]; then
   echo ""; echo "== Dependencies already installed — skipping (fast restart)"
 else
@@ -445,6 +458,9 @@ else
       rsync -a \
         --exclude='*.egg-info' --exclude='build' --exclude='dist' \
         --exclude='__pycache__' --exclude='.git' \
+        --exclude='venv' --exclude='.venv' --exclude='.uv-cache' \
+        --exclude='node_modules' --exclude='.pytest_cache' \
+        --exclude='data' --exclude='logs' --exclude='tmp' \
         "$_agent_src"/ "$_stage_src"/ \
         || error_exit "Failed to stage hermes-agent source to writable build dir"
     else
@@ -455,8 +471,28 @@ else
       rm -rf "$_stage_src"/*.egg-info "$_stage_src"/build "$_stage_src"/dist 2>/dev/null || true
       find "$_stage_src" -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
     fi
-    uv pip install "$_stage_src[all]" --trusted-host pypi.org --trusted-host files.pythonhosted.org \
-      || error_exit "Failed to install hermes-agent's requirements"
+    uv pip install "$_stage_src" --no-deps --trusted-host pypi.org --trusted-host files.pythonhosted.org \
+      || error_exit "Failed to install hermes-agent source package"
+    uv pip install \
+      "openai>=2.21.0,<3" \
+      "anthropic>=0.39.0,<1" \
+      "python-dotenv>=1.2.1,<2" \
+      "fire>=0.7.1,<1" \
+      "httpx>=0.28.1,<1" \
+      "rich>=14.3.3,<15" \
+      "tenacity>=9.1.4,<10" \
+      "requests>=2.32.3,<3" \
+      "jinja2>=3.1.5,<4" \
+      "prompt_toolkit>=3.0.52,<4" \
+      "firecrawl-py>=4.16.0,<5" \
+      "parallel-web>=0.4.2,<1" \
+      "fal-client>=0.13.1,<1" \
+      "edge-tts>=7.2.7,<8" \
+      "soundfile>=0.13.1,<1" \
+      "PyJWT[crypto]>=2.10.1,<3" \
+      "croniter>=6.0.0,<7" \
+      --trusted-host pypi.org --trusted-host files.pythonhosted.org \
+      || error_exit "Failed to install lightweight hermes-agent runtime dependencies"
     rm -rf "$_stage_src"
   else
     echo ""
@@ -475,6 +511,7 @@ else
 fi
 
 ensure_hindsight_client_docker_dependency
+ensure_honcho_client_docker_dependency
 
 echo ""; echo "== Running hermes-webui"
 cd /app; python server.py || error_exit "hermes-webui failed or exited with an error"

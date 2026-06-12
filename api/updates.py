@@ -216,6 +216,33 @@ def _describe_git_version(path: Path, *, timeout=5, dirty_timeout=1) -> str | No
     return out + _dirty_suffix(path, timeout=dirty_timeout)
 
 
+def _dev_asset_fingerprint() -> str:
+    """Return a cache-busting token for source/Docker dev images."""
+    candidates = [
+        REPO_ROOT / 'api' / '_version.py',
+        REPO_ROOT / 'api' / 'routes.py',
+        REPO_ROOT / 'api' / 'config.py',
+        REPO_ROOT / 'static' / 'index.html',
+        REPO_ROOT / 'static' / 'style.css',
+        REPO_ROOT / 'static' / 'boot.js',
+        REPO_ROOT / 'static' / 'i18n.js',
+        REPO_ROOT / 'static' / 'commands.js',
+        REPO_ROOT / 'static' / 'onboarding.js',
+        REPO_ROOT / 'static' / 'manifest.json',
+        REPO_ROOT / 'static' / 'sw.js',
+    ]
+    h = hashlib.sha1()
+    for path in candidates:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        h.update(str(path.relative_to(REPO_ROOT)).encode('utf-8', errors='replace'))
+        h.update(str(st.st_size).encode('ascii'))
+        h.update(str(st.st_mtime_ns).encode('ascii'))
+    return 'dev-' + h.hexdigest()[:12]
+
+
 def _detect_webui_version() -> str:
     """Detect the running WebUI version from git or a baked-in fallback file.
 
@@ -227,7 +254,8 @@ def _detect_webui_version() -> str:
       2. ``api/_version.py`` — a fallback written by the Docker / CI release
          workflow when ``.git`` is not present in the image.  Expected to define
          ``__version__ = 'vX.Y.Z'``.
-      3. ``'unknown'`` — last resort; displayed as-is in the settings badge.
+      3. ``dev-<fingerprint>`` — source/Docker dev builds where CI stamped the
+         fallback as ``unknown``. This also busts service-worker shell caches.
     """
     # Timeout capped at 3s: git describe on a healthy local repo is <50ms;
     # a 10s stall on import (NFS-mounted .git, broken git binary) is unacceptable.
@@ -247,11 +275,13 @@ def _detect_webui_version() -> str:
                 version_file.read_text(encoding='utf-8'),
             )
             if m:
-                return m.group(1)
+                baked_version = m.group(1).strip()
+                if baked_version and baked_version.lower() != 'unknown':
+                    return baked_version
         except Exception:
             pass
 
-    return 'unknown'
+    return _dev_asset_fingerprint()
 
 
 def _read_agent_source_version(agent_dir: Path) -> str | None:

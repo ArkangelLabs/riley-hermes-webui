@@ -80,6 +80,15 @@ class TestRefreshRouteExists:
             "to bust the per-provider TTL cache."
         )
 
+    def test_route_clears_live_models_cache(self):
+        src = (REPO / "api" / "routes.py").read_text(encoding="utf-8")
+        idx = src.find('"/api/models/refresh"')
+        block = src[idx : idx + 500]
+        assert "_clear_live_models_cache" in block, (
+            "/api/models/refresh must also clear the /api/models/live TTL cache "
+            "so a manual refresh sees newly available provider models immediately."
+        )
+
     def test_route_returns_ok_with_provider(self):
         src = (REPO / "api" / "routes.py").read_text(encoding="utf-8")
         idx = src.find('"/api/models/refresh"')

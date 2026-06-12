@@ -116,6 +116,9 @@ def _gateway_http_error_event(exc: urllib.error.HTTPError, err_body: str, *, api
 def _gateway_sse_delta(payload: dict) -> str:
     """Extract assistant text from an OpenAI-compatible streaming chunk."""
     try:
+        delta = payload.get("delta")
+        if isinstance(delta, str):
+            return delta
         choices = payload.get("choices") or []
         if not choices:
             return ""
@@ -131,8 +134,38 @@ def _gateway_sse_delta(payload: dict) -> str:
         return ""
 
 
+def _gateway_responses_final_text(payload: dict) -> str:
+    """Extract final assistant text from a Responses API completion event."""
+    try:
+        response = payload.get("response") if isinstance(payload, dict) else None
+        if not isinstance(response, dict):
+            return ""
+        output = response.get("output") or []
+        if not isinstance(output, list):
+            return ""
+        text_parts: list[str] = []
+        for item in output:
+            if not isinstance(item, dict) or item.get("type") != "message":
+                continue
+            content = item.get("content") or []
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if not isinstance(block, dict):
+                    continue
+                text = block.get("text")
+                if isinstance(text, str) and text:
+                    text_parts.append(text)
+        return "".join(text_parts)
+    except Exception:
+        return ""
+
+
 def _gateway_stream_usage(payload: dict) -> dict:
     usage = payload.get("usage") if isinstance(payload, dict) else None
+    if not isinstance(usage, dict):
+        response = payload.get("response") if isinstance(payload, dict) else None
+        usage = response.get("usage") if isinstance(response, dict) else None
     if not isinstance(usage, dict):
         return {}
     return {
@@ -292,7 +325,7 @@ def _run_gateway_chat_streaming(
             prefill_messages = []
         base_url = _gateway_base_url(cfg)
         api_key = _gateway_api_key()
-        url = f"{base_url}/v1/chat/completions"
+        url = f"{base_url}/v1/responses"
         headers = {
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
@@ -315,7 +348,10 @@ def _run_gateway_chat_streaming(
         body = {
             "model": model or "default",
             "stream": True,
-            "messages": [*prefill_messages, {"role": "user", "content": message_content}],
+            "conversation": f"webui:{session_id}",
+            "instructions": _gateway_system_prompt if "_gateway_system_prompt" in locals() else None,
+            "input": [{"role": "user", "content": message_content}],
+            "metadata": {"riley_chat_id": session_id, "surface": "webui"},
         }
         if model_provider:
             body["provider"] = model_provider
@@ -375,7 +411,30 @@ def _run_gateway_chat_streaming(
                         update_active_run(stream_id, phase="gateway-tool", latest_tool=event_payload.get("name"))
                     sse_event = "message"
                     continue
+                if sse_event == "response.failed":
+                    response = payload.get("response") if isinstance(payload, dict) else {}
+                    error = response.get("error") if isinstance(response, dict) else {}
+                    message = error.get("message") if isinstance(error, dict) else ""
+                    put_gateway_event("apperror", {
+                        "label": "Gateway request failed",
+                        "type": "gateway_response_failed",
+                        "message": _redact_text(str(message or "Gateway response failed."))[:500],
+                        "hint": "Check Hermes Gateway API server logs.",
+                    })
+                    return
                 last_payload = payload
+                if sse_event == "response.output_text.done":
+                    done_text = payload.get("text") if isinstance(payload, dict) else None
+                    if isinstance(done_text, str) and done_text and not final_text:
+                        final_text = done_text
+                    sse_event = "message"
+                    continue
+                if sse_event == "response.completed":
+                    if not final_text:
+                        final_text = _gateway_responses_final_text(payload)
+                    usage.update({k: v for k, v in _gateway_stream_usage(payload).items() if v})
+                    sse_event = "message"
+                    continue
                 delta = _gateway_sse_delta(payload)
                 if delta:
                     final_text += delta

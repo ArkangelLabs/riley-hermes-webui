@@ -13,6 +13,7 @@ from api.config import STREAMS, create_stream_channel
 from api.models import new_session
 from api.gateway_chat import (
     _gateway_http_error_event,
+    _gateway_responses_final_text,
     _gateway_sse_delta,
     _gateway_stream_usage,
     _gateway_tool_progress_event,
@@ -79,9 +80,25 @@ def test_gateway_chat_backend_env_wins_over_config_and_stays_safe():
 
 
 def test_gateway_sse_delta_extracts_openai_chat_chunks():
+    assert _gateway_sse_delta({"delta": "hel"}) == "hel"
     assert _gateway_sse_delta({"choices": [{"delta": {"content": "hel"}}]}) == "hel"
     assert _gateway_sse_delta({"choices": [{"message": {"content": "done"}}]}) == "done"
     assert _gateway_sse_delta({"choices": [{"delta": {}}]}) == ""
+
+
+def test_gateway_responses_final_text_extracts_output_items():
+    assert _gateway_responses_final_text({
+        "response": {
+            "output": [
+                {
+                    "type": "message",
+                    "content": [
+                        {"type": "output_text", "text": "done"},
+                    ],
+                }
+            ]
+        }
+    }) == "done"
 
 
 def test_gateway_stream_usage_normalizes_token_names():
@@ -94,6 +111,11 @@ def test_gateway_stream_usage_normalizes_token_names():
         "input_tokens": 5,
         "output_tokens": 2,
         "estimated_cost": 0.01,
+    }
+    assert _gateway_stream_usage({"response": {"usage": {"input_tokens": 8, "output_tokens": 4}}}) == {
+        "input_tokens": 8,
+        "output_tokens": 4,
+        "estimated_cost": 0,
     }
     assert _gateway_stream_usage({}) == {}
 
@@ -135,7 +157,7 @@ def test_gateway_tool_progress_event_translates_gateway_lifecycle_payloads():
 
 def test_gateway_http_401_reports_gateway_auth_not_provider_key():
     exc = urllib.error.HTTPError(
-        "http://gateway.local/v1/chat/completions",
+        "http://gateway.local/v1/responses",
         401,
         "Unauthorized",
         hdrs=Message(),
@@ -158,7 +180,7 @@ def test_gateway_http_401_reports_gateway_auth_not_provider_key():
 
 def test_gateway_http_401_with_key_suggests_key_mismatch():
     exc = urllib.error.HTTPError(
-        "http://gateway.local/v1/chat/completions",
+        "http://gateway.local/v1/responses",
         401,
         "Unauthorized",
         hdrs=Message(),
@@ -288,30 +310,24 @@ def test_gateway_chat_worker_translates_sse_and_persists_session(tmp_path, monke
     assert saved.messages[0]["timestamp"] < saved.messages[1]["timestamp"]
     assert saved.active_stream_id is None
     assert stream_id not in STREAMS
-    assert captured["url"] == "http://gateway.local/v1/chat/completions"
+    assert captured["url"] == "http://gateway.local/v1/responses"
     assert captured["headers"]["Authorization"] == "Bearer secret-token"
     assert captured["headers"]["X-hermes-session-id"] == s.session_id
     assert captured["headers"]["X-hermes-session-key"] == f"webui:{s.session_id}"
     assert '"stream": true' in captured["body"]
     payload = json.loads(captured["body"])
-    # #3324: the gateway path's first system message is now the full WebUI
-    # ephemeral system prompt (progress prompt + session/delivery context),
-    # NOT the bare _WEBUI_PROGRESS_PROMPT — otherwise the delivery/session
-    # context is silently dropped on Gateway-routed WebUI chats.
-    system_msg = payload["messages"][0]
-    assert system_msg["role"] == "system"
-    assert "Final visible assistant replies" in system_msg["content"]
-    assert "Need script" in system_msg["content"]
+    assert payload["conversation"] == f"webui:{s.session_id}"
+    assert payload["metadata"]["riley_chat_id"] == s.session_id
+    # #3324: the gateway path's instructions are now the full WebUI ephemeral
+    # system prompt (progress prompt + session/delivery context), not a local
+    # replayed system message owned by the UI.
+    assert "Final visible assistant replies" in payload["instructions"]
+    assert "Need script" in payload["instructions"]
     # The moved session/delivery context must be present in the system prompt.
-    assert "Connected Platforms:" in system_msg["content"]
-    assert "Delivery options for scheduled tasks:" in system_msg["content"]
-    # The gateway path keeps safe recall prefill context while removing
-    # terminal user-role prefill before the actual browser user turn.
-    assert [m["content"] for m in payload["messages"][1:]] == [
-        "prefill summary",
-        "Say hello",
-    ]
-    assert [m["role"] for m in payload["messages"]] == ["system", "assistant", "user"]
+    assert "Connected Platforms:" in payload["instructions"]
+    assert "Delivery options for scheduled tasks:" in payload["instructions"]
+    # Runtime owns continuity; the WebUI sends only the new user turn.
+    assert payload["input"] == [{"role": "user", "content": "Say hello"}]
     events = []
     while not subscriber.empty():
         events.append(subscriber.get_nowait())
@@ -401,9 +417,9 @@ def test_gateway_chat_worker_normalizes_prefill_slice_before_system_prefix(tmp_p
     )
 
     assert captured["normalizer_input"] == prefill_raw
-    payload_messages = captured["body"]["messages"]
-    assert [m["role"] for m in payload_messages] == ["system", "assistant", "user"]
-    assert [m["content"] for m in payload_messages[1:]] == ["prefill summary", "Say hello"]
+    assert captured["body"]["conversation"] == f"webui:{s.session_id}"
+    assert captured["body"]["input"] == [{"role": "user", "content": "Say hello"}]
+    assert "Final visible assistant replies" in captured["body"]["instructions"]
 
 
 def test_gateway_chat_worker_backfills_context_only_turns_into_display(tmp_path, monkeypatch):
@@ -663,10 +679,9 @@ def test_gateway_chat_worker_forwards_image_attachments_as_multimodal_parts(tmp_
         [{"path": str(image_path), "mime": "image/png", "is_image": True}],
     )
 
-    content = captured["body"]["messages"][-1]["content"]
-    assert captured["body"]["messages"][0]["role"] == "system"
-    assert "Final visible assistant replies" in captured["body"]["messages"][0]["content"]
-    image_payload = captured["body"]["messages"][1]
+    content = captured["body"]["input"][-1]["content"]
+    assert "Final visible assistant replies" in captured["body"]["instructions"]
+    image_payload = captured["body"]["input"][0]
     assert image_payload["role"] == "user"
     assert image_payload["content"][0] == {"type": "text", "text": "What is in this image?"}
     assert content[0] == {"type": "text", "text": "What is in this image?"}

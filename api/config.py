@@ -641,7 +641,7 @@ def print_startup_config() -> None:
 
     lines = [
         "",
-        "  Hermes Web UI -- startup config",
+        "  Riley -- startup config",
         "  --------------------------------",
         f"  repo root   : {REPO_ROOT}",
         f"  agent dir   : {_AGENT_DIR if _AGENT_DIR else 'NOT FOUND'}  {ok if _AGENT_DIR else err}",
@@ -661,7 +661,7 @@ def print_startup_config() -> None:
 
     if not _HERMES_FOUND:
         print(
-            f"{err}  Could not find the Hermes agent directory.\n"
+            f"{err}  Could not find the Riley agent directory.\n"
             "      The server will start but agent features will not work.\n"
             "\n"
             "      To fix, set one of:\n"
@@ -5741,7 +5741,7 @@ _SETTINGS_DEFAULTS = {
     "check_for_updates": True,  # check if webui/agent repos are behind upstream
     "ignore_agent_updates": False,  # keep WebUI update notices but suppress Agent update checks
     "whats_new_summary_enabled": False,  # show an LLM-written What's New summary before diff links
-    "theme": "dark",  # light | dark | system
+    "theme": "light",  # light | dark | system
     "skin": "default",  # accent color skin: default | ares | mono | graphite | slate | poseidon | sisyphus | charizard | sienna | catppuccin | nous
     "font_size": "default",  # small | default | large | xlarge
     "session_jump_buttons": False,  # show Start/End transcript jump pills
@@ -5757,7 +5757,7 @@ _SETTINGS_DEFAULTS = {
     "tab_order": [],  # user-defined sidebar/rail tab order for reorderable tabs; chat/settings stay fixed
     "language": "en",  # UI locale code; must match a key in static/i18n.js LOCALES
     "bot_name": os.getenv(
-        "HERMES_WEBUI_BOT_NAME", "Hermes"
+        "HERMES_WEBUI_BOT_NAME", "Riley"
     ),  # display name for the assistant
     "sound_enabled": False,  # play notification sound when assistant finishes
     "rtl": False,  # right-to-left chat layout (chat messages + composer only)
@@ -5817,7 +5817,7 @@ def _normalize_appearance(theme, skin) -> tuple[str, str]:
         nord      → ("dark", "slate")
         oled      → ("dark", "default")
 
-    Unknown / custom theme names fall back to ("dark", "default").  This is a
+    Unknown / custom theme names fall back to ("light", "default").  This is a
     behavior change vs. the pre-PR-#627 state, where the `theme` field was
     open-ended ("no enum gate -- allows custom themes").  Users who set a
     custom CSS theme via `data-theme` will need to re-apply via skin or
@@ -5834,8 +5834,8 @@ def _normalize_appearance(theme, skin) -> tuple[str, str]:
     elif raw_theme in _SETTINGS_THEME_VALUES:
         next_theme, legacy_skin = raw_theme, "default"
     else:
-        # Unknown themes used to exist; default to dark so upgrades stay visually stable.
-        next_theme, legacy_skin = "dark", "default"
+        # Unknown themes used to exist; default to light for Riley's current workspace UI.
+        next_theme, legacy_skin = "light", "default"
     next_skin = (
         raw_skin
         if raw_skin in _SETTINGS_SKIN_VALUES
@@ -5879,6 +5879,16 @@ def load_settings() -> dict:
         stored.get("theme") if isinstance(stored, dict) else settings.get("theme"),
         stored.get("skin") if isinstance(stored, dict) else settings.get("skin"),
     )
+    env_theme = os.getenv("HERMES_WEBUI_THEME", "").strip()
+    env_skin = os.getenv("HERMES_WEBUI_SKIN", "").strip()
+    if env_theme or env_skin:
+        settings["theme"], settings["skin"] = _normalize_appearance(
+            env_theme or settings.get("theme"),
+            env_skin or settings.get("skin"),
+        )
+    env_bot_name = os.getenv("HERMES_WEBUI_BOT_NAME", "").strip()
+    if env_bot_name:
+        settings["bot_name"] = env_bot_name
     settings["default_model"] = get_effective_default_model()
     try:
         model_cfg = get_config().get("model", {})

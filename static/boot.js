@@ -1179,13 +1179,13 @@ $('btnDownload').onclick=()=>{
   if(!S.session)return;
   const blob=new Blob([transcript()],{type:'text/markdown'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
-  a.download=`hermes-${S.session.session_id}.md`;a.click();URL.revokeObjectURL(a.href);
+  a.download=`riley-${S.session.session_id}.md`;a.click();URL.revokeObjectURL(a.href);
 };
 $('btnExportJSON').onclick=()=>{
   if(!S.session)return;
   const url=`/api/session/export?session_id=${encodeURIComponent(S.session.session_id)}`;
   const a=document.createElement('a');a.href=url;
-  a.download=`hermes-${S.session.session_id}.json`;a.click();
+  a.download=`riley-${S.session.session_id}.json`;a.click();
 };
 $('btnImportJSON').onclick=()=>$('importFileInput').click();
 $('importFileInput').onchange=async(e)=>{
@@ -1281,7 +1281,7 @@ $('modelSelect').onchange=async()=>{
   // re-reverts a cross-family pick (the #3737 bug, Codex catch). send() clears it
   // after reading a matching pending pick. (#3739/#3737)
   _applySessionContextMetadataUpdate(data);
-  // Warn if selected model belongs to a different provider than what Hermes is configured for
+  // Warn if selected model belongs to a different provider than what Riley is configured for
   if(typeof _checkProviderMismatch==='function'){
     const warn=_checkProviderMismatch(selectedModel);
     if(warn&&typeof showToast==='function') showToast(warn,4000);
@@ -1557,12 +1557,12 @@ window.addEventListener('resize',()=>{
 
 // ── Appearance helpers (theme = light/dark/system, skin = accent color) ──────
 const _THEMES=[
-  {name:'Light', value:'light', colors:['#FEFCF7','#FAF7F0','#B8860B']},
-  {name:'Dark', value:'dark', colors:['#0D0D1A','#141425','#FFD700']},
-  {name:'System', value:'system', colors:['#FEFCF7','#0D0D1A','#B8860B']},
+  {name:'Light', value:'light', colors:['#F8FBF7','#F2F7EF','#3F8F4E']},
+  {name:'Dark', value:'dark', colors:['#0F1712','#162119','#7CCB86']},
+  {name:'System', value:'system', colors:['#F8FBF7','#0F1712','#3F8F4E']},
 ];
 const _SKINS=[
-  {name:'Default',  colors:['#FFD700','#FFBF00','#CD7F32']},
+  {name:'Default',  colors:['#3F8F4E','#2F773D','#D7E4D2']},
   {name:'Ares',     colors:['#FF4444','#CC3333','#992222']},
   {name:'Mono',     colors:['#CCCCCC','#999999','#666666']},
   {name:'Graphite', colors:['#FFFFFF','#D6D6D6','#242424']},
@@ -1595,17 +1595,17 @@ function _normalizeAppearance(theme,skin){
   const rawTheme=typeof theme==='string'?theme.trim().toLowerCase():'';
   const rawSkin=typeof skin==='string'?skin.trim().toLowerCase():'';
   const legacy=_LEGACY_THEME_MAP[rawTheme];
-  const nextTheme=legacy?legacy.theme:(_VALID_THEMES.has(rawTheme)?rawTheme:'dark');
+  const nextTheme=legacy?legacy.theme:(_VALID_THEMES.has(rawTheme)?rawTheme:'light');
   const nextSkin=_VALID_SKINS.has(rawSkin)?rawSkin:(legacy?legacy.skin:'default');
   return {theme:nextTheme,skin:nextSkin};
 }
 
 // Sync <meta name="theme-color"> with the active theme's app chrome color.
-// This surfaces the WebUI's exact theme background to:
+// This surfaces the workspace's exact theme background to:
 //   1. Mobile Safari status bar (the prefers-color-scheme media variants in index.html
 //      cover the pre-load case; this updater handles user-toggled changes mid-session).
 //   2. iOS PWA / Add to Home Screen status bar.
-//   3. Native WKWebView wrappers (e.g. hermes-swift-mac) that read this attribute as
+//   3. Native WKWebView wrappers that read this attribute as
 //      the source of truth for AppKit chrome (tab bar, title bar, traffic-light area)
 //      instead of pixel-sampling — overlay-resistant and IPC-free.
 // Reading getComputedStyle(html).getPropertyValue('--sidebar') picks up the active skin
@@ -1815,7 +1815,7 @@ function applyBotName(){
     };
     window._busyInputMode=(s.busy_input_mode||'queue');
     window._sessionEndlessScrollEnabled=!!s.session_endless_scroll;
-    window._botName=s.bot_name||'Hermes';
+    window._botName=s.bot_name||'Riley';
     if(s.default_model_provider) window._activeProvider=s.default_model_provider;
     if(s.default_model){
       window._defaultModel=s.default_model;
@@ -1842,38 +1842,16 @@ function applyBotName(){
       }
     }
     window._sessionJumpButtonsEnabled=!!s.session_jump_buttons;
-    // Reconcile appearance: prefer localStorage (what the user last saw) over
-    // the server.  If they diverge (e.g. a previous autosave POST failed),
-    // push the localStorage values back to the server so settings.json stays
-    // in sync without ever clobbering the user's chosen theme/skin.
-    //
-    // Caveat: the pre-paint inline script in index.html normalises empty
-    // localStorage into 'dark'/'default' BEFORE this code runs, so a truly
-    // empty (new-browser) state is indistinguishable from a user who chose
-    // the defaults.  To avoid blocking server→client sync on first visit we
-    // only let localStorage override the server when it carries an explicit
-    // user-selectable theme value or a NON-DEFAULT skin.  That keeps the
-    // server in charge for empty first-visit state while preserving explicit
-    // light/dark/system choices after a failed autosave.
+    // Server settings are the source of truth for Riley dev branding. This lets
+    // deploy-time env overrides force the light/leaf theme even in browsers
+    // that still have old localStorage from earlier tests.
     const srvAppearance=_normalizeAppearance(s.theme,s.skin);
-    const lsTheme=(localStorage.getItem('hermes-theme')||'').trim().toLowerCase();
-    const lsSkin=(localStorage.getItem('hermes-skin')||'').trim().toLowerCase();
-    const lsAppearance=_normalizeAppearance(lsTheme||null,lsSkin||null);
-    const lsHasExplicitSkin=lsSkin&&lsSkin!=='default';
-    const lsHasExplicitTheme=lsTheme&&['system','light','dark'].includes(lsTheme);
-    const theme=lsHasExplicitTheme?lsAppearance.theme:srvAppearance.theme;
-    const skin=lsHasExplicitSkin?lsAppearance.skin:srvAppearance.skin;
+    const theme=srvAppearance.theme;
+    const skin=srvAppearance.skin;
     localStorage.setItem('hermes-theme',theme);
     _applyTheme(theme);
     localStorage.setItem('hermes-skin',skin);
     _applySkin(skin);
-    // Reconcile: if localStorage and server disagree, push localStorage
-    // values to the server so the next refresh won't revert.
-    if((lsHasExplicitTheme||lsHasExplicitSkin)&&(theme!==srvAppearance.theme||skin!==srvAppearance.skin)){
-      try{
-        api('/api/settings',{method:'POST',body:JSON.stringify({theme,skin})});
-      }catch(_){}
-    }
     const fontSize=(s.font_size||localStorage.getItem('hermes-font-size')||'default');
     localStorage.setItem('hermes-font-size',fontSize);
     _applyFontSize(fontSize);
@@ -1909,7 +1887,7 @@ function applyBotName(){
     window._pinnedSessionsLimit=3;
     window._busyInputMode='queue';
     window._sessionEndlessScrollEnabled=false;
-    window._botName='Hermes';
+    window._botName='Riley';
     _bootSettings={check_for_updates:false};
     if(typeof setLocale==='function'){
       const _lang=typeof resolvePreferredLocale==='function'
@@ -2156,8 +2134,8 @@ window.addEventListener('pageshow', async (event) => {
 
 async function shutdownServer() {
   const ok = await showConfirmDialog({
-    title: (typeof t === 'function' ? t('settings_shutdown_confirm_title') : 'Stop Hermes WebUI'),
-    message: (typeof t === 'function' ? t('settings_shutdown_confirm_message') : 'Stop the Hermes WebUI server?'),
+    title: (typeof t === 'function' ? t('settings_shutdown_confirm_title') : 'Stop Riley'),
+    message: (typeof t === 'function' ? t('settings_shutdown_confirm_message') : 'Stop the Riley server?'),
     confirmLabel: (typeof t === 'function' ? t('settings_shutdown_confirm_btn') : 'Stop'),
     danger: true,
   });

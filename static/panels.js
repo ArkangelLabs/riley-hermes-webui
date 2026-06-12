@@ -35,6 +35,19 @@ let _logsAutoRefreshTimer = null;
 let _lastLogsLines = [];
 let _logsSeverityFilter = 'all';
 
+function _rileyDisplayText(value){
+  return String(value||'')
+    .replace(/hermes-agent/g,'riley-agent')
+    .replace(/Hermes Agent/g,'Riley')
+    .replace(/Hermes Web UI/g,'Riley')
+    .replace(/Hermes WebUI/g,'Riley')
+    .replace(/Hermes/g,'Riley')
+    .replace(/hermes/g,'riley');
+}
+function _skillId(skill){ return String((skill&&(skill.id||skill.name))||''); }
+function _skillLabel(skill){ return _rileyDisplayText((skill&&(skill.display_name||skill.name))||''); }
+function _skillDescription(skill){ return _rileyDisplayText((skill&&(skill.display_description||skill.description))||''); }
+
 // Map of panel names → i18n keys for the app titlebar label.
 const APP_TITLEBAR_KEYS = {
   chat: 'tab_chat', tasks: 'tab_tasks', skills: 'tab_skills',
@@ -450,12 +463,12 @@ function _cronGatewayNoticeHtml(status) {
         ? 'Gateway endpoint not reachable'
         : 'Gateway not running';
   const body = notConfigured
-    ? 'In Hermes WebUI, scheduled jobs require the Hermes gateway daemon. If this is a single-container Docker install, jobs can be created and run manually here, but scheduled ticks need a gateway container or `hermes gateway` running outside the WebUI.'
+    ? 'In Riley, scheduled jobs require the Riley gateway daemon. If this is a single-container Docker install, jobs can be created and run manually here, but scheduled ticks need a gateway container or the Riley gateway running outside the WebUI.'
     : isStaleMetadata
       ? 'The gateway is marked as configured, but its health metadata has gone stale. In Docker, scheduled jobs require a live gateway daemon that refreshes runtime metadata while ticking cron.'
       : isRemoteUnreachable
         ? 'The gateway health endpoint is not reachable from WebUI. Verify the configured gateway URL env var (`GATEWAY_HEALTH_URL`, `HERMES_GATEWAY_HEALTH_URL`, `HERMES_API_URL`, or `HERMES_WEBUI_GATEWAY_BASE_URL`) points to a reachable gateway service and network path before relying on cron ticking.'
-        : 'In Hermes WebUI, scheduled jobs require the Hermes gateway daemon to be running. Start the gateway container or `hermes gateway` before relying on offline scheduled runs.';
+        : 'In Riley, scheduled jobs require the Riley gateway daemon to be running. Start the gateway container or Riley gateway before relying on offline scheduled runs.';
   const docsHref = 'https://github.com/nesquena/hermes-webui/blob/master/docs/docker.md#scheduled-jobs-and-the-gateway-daemon';
   const helpLink = notConfigured || isRemoteUnreachable || isStaleMetadata
     ? `<p><a href="${docsHref}" target="_blank" rel="noopener">How to enable scheduled jobs in Docker ↗</a></p>`
@@ -612,7 +625,7 @@ function _cronScriptCardHtml(job){
         <div class="detail-card-title">${esc(t('cron_script_card_title') || 'Script')}</div>
         <div class="detail-script">${esc(script)}</div>
         ${workdirRow}
-        <div class="detail-hint cron-script-card-hint">${esc(t('cron_script_path_hint') || 'Resolved under ~/.hermes/scripts/ unless an absolute path. Edit the script file on the server to change behavior.')}</div>
+        <div class="detail-hint cron-script-card-hint">${esc(t('cron_script_path_hint') || 'Resolved under the Riley scripts folder unless an absolute path is provided. Edit the script file on the server to change behavior.')}</div>
       </div>`;
 }
 
@@ -985,7 +998,7 @@ function _renderCronForm({ name, schedule, prompt, deliver, profile, toast_notif
         <div class="detail-form-row">
           <label for="cronFormScript">${esc(t('cron_script_path_label') || 'Script path')}</label>
           <input type="text" id="cronFormScript" value="${esc(script || '')}" readonly autocomplete="off">
-          <div class="detail-form-hint">${esc(t('cron_script_path_hint') || 'Resolved under ~/.hermes/scripts/ unless an absolute path. Edit the script file on the server to change behavior.')}</div>
+          <div class="detail-form-hint">${esc(t('cron_script_path_hint') || 'Resolved under the Riley scripts folder unless an absolute path is provided. Edit the script file on the server to change behavior.')}</div>
         </div>` : '';
   const skillsBlock = isNoAgent ? '' : `
         <div class="detail-form-row">
@@ -1162,13 +1175,14 @@ function _renderCronSkillTags(){
   if(!wrap)return;
   wrap.innerHTML='';
   for(const name of _cronSelectedSkills){
+    const cachedSkill = (_cronSkillsCache||[]).find(s => _skillId(s) === name || s.name === name);
     const tag=document.createElement('span');
     tag.className='skill-tag';
     tag.dataset.skill=name;
     const rm=document.createElement('span');
     rm.className='remove-tag';rm.textContent='×';
     rm.onclick=()=>{_cronSelectedSkills=_cronSelectedSkills.filter(s=>s!==name);tag.remove();};
-    tag.appendChild(document.createTextNode(name));
+    tag.appendChild(document.createTextNode(cachedSkill ? _skillLabel(cachedSkill) : _rileyDisplayText(name)));
     tag.appendChild(rm);
     wrap.appendChild(tag);
   }
@@ -1182,17 +1196,17 @@ function _bindCronSkillPicker(){
     const q=search.value.trim().toLowerCase();
     if(!q||!_cronSkillsCache){dropdown.style.display='none';return;}
     const matches=_cronSkillsCache.filter(s=>
-      !_cronSelectedSkills.includes(s.name)&&
-      (s.name.toLowerCase().includes(q)||(s.category||'').toLowerCase().includes(q))
+      !_cronSelectedSkills.includes(_skillId(s))&&
+      (_skillLabel(s).toLowerCase().includes(q)||(s.category||'').toLowerCase().includes(q))
     ).slice(0,8);
     if(!matches.length){dropdown.style.display='none';return;}
     dropdown.innerHTML='';
     for(const s of matches){
       const opt=document.createElement('div');
       opt.className='skill-opt';
-      opt.textContent=s.name+(s.category?' ('+s.category+')':'');
+      opt.textContent=_skillLabel(s)+(s.category?' ('+s.category+')':'');
       opt.onclick=()=>{
-        _cronSelectedSkills.push(s.name);
+        _cronSelectedSkills.push(_skillId(s));
         _renderCronSkillTags();
         search.value='';
         dropdown.style.display='none';
@@ -2424,7 +2438,7 @@ async function _kanbanPopulateAssigneeSelect(currentValue){
   // it last so the default-selected option is the first profile, not "no one".
   let html = '';
   if (profiles.length) {
-    html += `<optgroup label="${esc(t('kanban_assignee_profiles_label') || 'Hermes profiles')}">`;
+    html += `<optgroup label="${esc(t('kanban_assignee_profiles_label') || 'Riley profiles')}">`;
     html += profiles.map(v => `<option value="${esc(v)}"${v === currentValue ? ' selected' : ''}>${esc(v)}</option>`).join('');
     html += '</optgroup>';
   }
@@ -3510,7 +3524,7 @@ function _renderLlmWikiStatus(d) {
   // becomes config-driven. esc() HTML-escapes but doesn't validate URL scheme.
   const docsUrl = /^https?:\/\//i.test(rawDocsUrl) ? rawDocsUrl : '#';
   const toggleNote = status.toggle_available
-    ? 'Toggle available from configured Hermes Agent setting.'
+    ? 'Toggle available from configured Riley setting.'
     : (status.toggle_reason || 'No stable LLM Wiki on/off config flag was detected, so this panel is read-only.');
   const statusNote = isReady
     ? 'LLM Wiki is configured and page metadata is visible without exposing wiki content.'
@@ -3618,7 +3632,8 @@ function _renderSkillUsage(d) {
   }
   const rows = entries.map(([name, useCount, viewCount, patchCount]) => {
     const share = totalInvocations > 0 ? (useCount / totalInvocations * 100).toFixed(1) : '0.0';
-    return `<div class="insights-table-row"><span class="insights-model-name" title="${esc(name)}">${esc(name)}</span><span>${useCount}</span><span>${viewCount}</span><span>${patchCount}</span><span>${share}%</span></div>`;
+    const label = _rileyDisplayText(name);
+    return `<div class="insights-table-row"><span class="insights-model-name" title="${esc(label)}">${esc(label)}</span><span>${useCount}</span><span>${viewCount}</span><span>${patchCount}</span><span>${share}%</span></div>`;
   }).join('');
   return `<div class="insights-card" id="skillUsageCard"><div class="insights-card-title">${esc(t('insights_skill_usage_title'))}</div><div class="skill-usage-grid" style="margin-bottom:8px"><div><span>${esc(t('insights_skill_usage_total'))}</span><strong>${totalInvocations.toLocaleString()}</strong></div><div><span>${esc(t('insights_skill_usage_skills_used'))}</span><strong>${uniqueUsed}/${skillNames.length}</strong></div></div><div class="insights-table skill-usage-table"><div class="insights-table-head"><span>${esc(t('insights_skill_usage_col_skill'))}</span><span>${esc(t('insights_skill_usage_col_uses'))}</span><span>${esc(t('insights_skill_usage_col_views'))}</span><span>${esc(t('insights_skill_usage_col_patches'))}</span><span>${esc(t('insights_skill_usage_col_share'))}</span></div>${rows}</div><div class="wiki-status-footer" style="margin-top:8px">${esc(t('insights_skill_usage_footer'))}</div></div>`;
 }
@@ -3793,8 +3808,8 @@ function _toggleCatCollapse(cat) {
 function renderSkills(skills) {
   const query = ($('skillsSearch').value || '').toLowerCase();
   const filtered = query ? skills.filter(s =>
-    (s.name||'').toLowerCase().includes(query) ||
-    (s.description||'').toLowerCase().includes(query) ||
+    _skillLabel(s).toLowerCase().includes(query) ||
+    _skillDescription(s).toLowerCase().includes(query) ||
     (s.category||'').toLowerCase().includes(query)
   ) : skills;
   // Group by category
@@ -3817,7 +3832,8 @@ function renderSkills(skills) {
     hdr.innerHTML = `<span class="cat-chevron" style="display:inline-flex;transition:transform .15s;${collapsed ? '' : 'transform:rotate(90deg)'}">${li('chevron-right',12)}</span> ${esc(cat)} <span style="opacity:.5">(${items.length})</span>`;
     hdr.onclick = () => _toggleCatCollapse(cat);
     sec.appendChild(hdr);
-    for (const skill of items.sort((a,b) => a.name.localeCompare(b.name))) {
+    for (const skill of items.sort((a,b) => _skillLabel(a).localeCompare(_skillLabel(b)))) {
+      const skillId = _skillId(skill);
       const el = document.createElement('div');
       el.className = 'skill-item' + (skill.disabled ? ' disabled' : '');
       el.style.display = collapsed ? 'none' : '';
@@ -3827,16 +3843,16 @@ function renderSkills(skills) {
       toggle.title = isDisabled ? t('skill_disabled') : t('skill_enabled');
       toggle.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        toggleSkill(skill.name, !isDisabled);
+        toggleSkill(skillId, !isDisabled);
       });
       const nameEl = document.createElement('span');
       nameEl.className = 'skill-name';
-      nameEl.textContent = skill.name;
+      nameEl.textContent = _skillLabel(skill);
       const descEl = document.createElement('span');
       descEl.className = 'skill-desc';
-      descEl.textContent = skill.description || '';
+      descEl.textContent = _skillDescription(skill);
       el.append(toggle, nameEl, descEl);
-      el.onclick = () => openSkill(skill.name, el);
+      el.onclick = () => openSkill(skillId, el, _skillLabel(skill));
       sec.appendChild(el);
     }
     box.appendChild(sec);
@@ -3857,7 +3873,7 @@ async function toggleSkill(name, currentlyEnabled) {
     });
     if (result && result.ok) {
       if (_skillsData) {
-        const skill = _skillsData.find(s => s.name === name);
+        const skill = _skillsData.find(s => _skillId(s) === name);
         if (skill) skill.disabled = !newEnabled;
       }
       renderSkills(_skillsData || []);
@@ -3896,19 +3912,20 @@ function _enhanceSkillMarkdown(root) {
   });
 }
 
-function _renderSkillDetail(name, content, linkedFiles) {
+function _renderSkillDetail(name, content, linkedFiles, displayName) {
   const title = $('skillDetailTitle');
   const body = $('skillDetailBody');
   const empty = $('skillDetailEmpty');
   const editBtn = $('btnEditSkillDetail');
   const delBtn = $('btnDeleteSkillDetail');
-  if (title) title.textContent = name;
+  const visibleName = displayName || _rileyDisplayText(name);
+  if (title) title.textContent = visibleName;
   const { frontmatter, body: markdownBody } = _stripYamlFrontmatter(content);
   let html = '';
   if (frontmatter) {
-    html += `<details class="skill-frontmatter"><summary>${esc(t('skill_metadata'))}</summary><pre><code>${esc(frontmatter)}</code></pre></details>`;
+    html += `<details class="skill-frontmatter"><summary>${esc(t('skill_metadata'))}</summary><pre><code>${esc(_rileyDisplayText(frontmatter))}</code></pre></details>`;
   }
-  html += _skillMarkdownHtml(markdownBody || '(no content)');
+  html += _skillMarkdownHtml(_rileyDisplayText(markdownBody || '(no content)'));
   const lf = linkedFiles || {};
   const categories = Object.entries(lf).filter(([,files]) => files && files.length > 0);
   if (categories.length) {
@@ -3960,7 +3977,7 @@ function _setSkillHeaderButtons(mode) {
   else { hide(editBtn); hide(delBtn); hide(cancelBtn); hide(saveBtn); }
 }
 
-async function openSkill(name, el) {
+async function openSkill(name, el, displayName) {
   // Highlight active skill in the sidebar list
   document.querySelectorAll('.skill-item').forEach(e => e.classList.remove('active'));
   if (el) el.classList.add('active');
@@ -3974,8 +3991,9 @@ async function openSkill(name, el) {
       setStatus(t('skill_load_failed') + message);
       return;
     }
-    _currentSkillDetail = { name, content: data.content || '', linked_files: data.linked_files || {} };
-    _renderSkillDetail(name, data.content || '', data.linked_files || {});
+    const visibleName = displayName || _rileyDisplayText(name);
+    _currentSkillDetail = { name, display_name: visibleName, content: data.content || '', linked_files: data.linked_files || {} };
+    _renderSkillDetail(name, data.content || '', data.linked_files || {}, visibleName);
   } catch(e) { setStatus(t('skill_load_failed') + e.message); }
 }
 
@@ -3991,13 +4009,14 @@ async function openSkillFile(skillName, filePath) {
     if (!body) return;
     const ext = (filePath.split('.').pop() || '').toLowerCase();
     const isMd = ['md','markdown'].includes(ext);
-    const backLabel = t('skills_back_to').replace('{0}', skillName);
-    const header = `<div class="skill-file-breadcrumb"><a href="#" class="skill-file-back" data-skill-name="${esc(skillName)}">&larr; ${esc(backLabel)}</a><span class="skill-file-path">${esc(filePath)}</span></div>`;
+    const visibleSkillName = (_currentSkillDetail && _currentSkillDetail.name === skillName && _currentSkillDetail.display_name) || _rileyDisplayText(skillName);
+    const backLabel = t('skills_back_to').replace('{0}', visibleSkillName);
+    const header = `<div class="skill-file-breadcrumb"><a href="#" class="skill-file-back" data-skill-name="${esc(skillName)}">&larr; ${esc(backLabel)}</a><span class="skill-file-path">${esc(_rileyDisplayText(filePath))}</span></div>`;
     let content;
     if (isMd) {
-      content = `<div class="main-view-content">${_skillMarkdownHtml(data.content || '')}</div>`;
+      content = `<div class="main-view-content">${_skillMarkdownHtml(_rileyDisplayText(data.content || ''))}</div>`;
     } else {
-      const escaped = esc(data.content || '');
+      const escaped = esc(_rileyDisplayText(data.content || ''));
       content = `<pre class="skill-file-code"><code>${escaped}</code></pre>`;
     }
     body.innerHTML = header + content;
@@ -4008,7 +4027,7 @@ async function openSkillFile(skillName, filePath) {
       a.addEventListener('click', e => {
         e.preventDefault();
         if (_currentSkillDetail && _currentSkillDetail.name === a.dataset.skillName) {
-          _renderSkillDetail(_currentSkillDetail.name, _currentSkillDetail.content, _currentSkillDetail.linked_files);
+          _renderSkillDetail(_currentSkillDetail.name, _currentSkillDetail.content, _currentSkillDetail.linked_files, _currentSkillDetail.display_name);
         } else {
           openSkill(a.dataset.skillName, null);
         }
@@ -4024,7 +4043,7 @@ function editCurrentSkill() {
   const s = _currentSkillDetail;
   let category = '';
   if (_skillsData) {
-    const match = _skillsData.find(x => x.name === s.name);
+    const match = _skillsData.find(x => _skillId(x) === s.name);
     if (match) category = match.category || '';
   }
   _skillPreFormDetail = { name: s.name, content: s.content, linked_files: s.linked_files };
@@ -4046,7 +4065,7 @@ function _renderSkillForm({ name, category, content, isEdit }) {
   const body = $('skillDetailBody');
   const empty = $('skillDetailEmpty');
   if (!body || !title) return;
-  title.textContent = isEdit ? t('skills_edit') + ' · ' + name : t('new_skill');
+  title.textContent = isEdit ? t('skills_edit') + ' · ' + _rileyDisplayText(name) : t('new_skill');
   const nameDisabled = isEdit ? 'disabled' : '';
   const nameHint = isEdit ? `<div class="detail-form-hint">${esc(t('skill_rename_not_supported') || 'Renaming a skill is not supported. Create a new skill and delete the old one to rename.')}</div>` : '';
   body.innerHTML = `
@@ -4081,7 +4100,7 @@ function cancelSkillForm() {
     const snap = _skillPreFormDetail;
     _skillPreFormDetail = null;
     _currentSkillDetail = snap;
-    _renderSkillDetail(snap.name, snap.content || '', snap.linked_files || {});
+    _renderSkillDetail(snap.name, snap.content || '', snap.linked_files || {}, snap.display_name);
     return;
   }
   // Revert to empty state
@@ -4136,9 +4155,10 @@ function toggleSkillForm(){ openSkillCreate(); }
 async function deleteCurrentSkill() {
   if (!_currentSkillDetail) return;
   const name = _currentSkillDetail.name;
+  const visibleName = _currentSkillDetail.display_name || _rileyDisplayText(name);
   const message = t('skill_delete_confirm')
-    ? t('skill_delete_confirm').replace('{0}', name)
-    : `Delete skill "${name}"?`;
+    ? t('skill_delete_confirm').replace('{0}', visibleName)
+    : `Delete skill "${visibleName}"?`;
   const ok = await showConfirmDialog({
     title: t('delete_title') || 'Delete',
     message,
@@ -6801,7 +6821,7 @@ async function loadSettingsPanel(){
     // Bot name — debounced autosave (text input)
     const botNameField=$('settingsBotName');
     if(botNameField){
-      botNameField.value=settings.bot_name||'Hermes';
+      botNameField.value=settings.bot_name||'Riley';
       let botNameTimer=null;
       botNameField.addEventListener('input',()=>{
         if(botNameTimer) clearTimeout(botNameTimer);
@@ -7401,14 +7421,14 @@ function _buildProviderCard(p){
     const hint=document.createElement('div');
     hint.className='provider-card-hint';
     if(p.key_source==='config_yaml'){
-      hint.textContent=t('providers_oauth_config_yaml_hint')||'Token configured via config.yaml. To update, edit the providers section in your config.yaml or run hermes auth.';
+      hint.textContent=t('providers_oauth_config_yaml_hint')||'Token configured via config.yaml. To update, edit the providers section in your config.yaml or run the CLI auth flow.';
     } else if(p.auth_error){
       hint.textContent=p.auth_error;
       hint.style.color='var(--accent)';
     } else if(p.has_key){
       hint.textContent=t('providers_oauth_hint');
     } else {
-      hint.textContent=t('providers_oauth_not_configured_hint')||'Not authenticated. Run hermes auth in the terminal to configure this provider.';
+      hint.textContent=t('providers_oauth_not_configured_hint')||'Not authenticated. Run the CLI auth flow in the terminal to configure this provider.';
       hint.style.color='var(--muted)';
     }
     body.appendChild(hint);
@@ -7466,7 +7486,7 @@ function _buildProviderCard(p){
     const hint=document.createElement('div');
     hint.className='provider-card-hint';
     hint.textContent=p.is_custom
-      ? 'Custom provider loaded from config.yaml / hermes model. Edit it from the CLI or config file.'
+      ? 'Custom provider loaded from config.yaml / Riley model. Edit it from the CLI or config file.'
       : 'Provider is managed outside the WebUI.';
     body.appendChild(hint);
   }
@@ -7769,7 +7789,7 @@ function _applySavedSettingsUi(saved, body, opts){
   window._sidebarDensity=sidebarDensity==='detailed'?'detailed':'compact';
   window._busyInputMode=body.busy_input_mode||'queue';
   window._sessionEndlessScrollEnabled=!!body.session_endless_scroll;
-  window._botName=body.bot_name||'Hermes';
+  window._botName=body.bot_name||'Riley';
   if(typeof applyBotName==='function') applyBotName();
   if(typeof setLocale==='function') setLocale(language);
   if(typeof applyLocaleToDOM==='function') applyLocaleToDOM();
@@ -8126,7 +8146,7 @@ async function saveSettings(andClose){
   body.busy_input_mode=busyInputMode;
   body.auto_title_refresh_every=(($('settingsAutoTitleRefresh')||{}).value||'0');
   const botName=(($('settingsBotName')||{}).value||'').trim();
-  body.bot_name=botName||'Hermes';
+  body.bot_name=botName||'Riley';
   // Password: only act if the field has content; blank = leave auth unchanged
   if(pw && pw.trim()){
     try{

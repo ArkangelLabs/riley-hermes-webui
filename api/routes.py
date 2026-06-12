@@ -20,6 +20,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import re
 from collections import defaultdict
@@ -334,6 +336,42 @@ def _normalize_disabled_set(values) -> set:
     return {str(v).strip() for v in values if str(v).strip()}
 
 
+def _sort_skill_rows(skills: list[dict]) -> list[dict]:
+    """Sort skills with the agent helper when present, otherwise locally."""
+    try:
+        from tools.skills_tool import _sort_skills as agent_sort_skills
+    except Exception:
+        agent_sort_skills = None
+    if agent_sort_skills:
+        try:
+            return agent_sort_skills(skills)
+        except Exception:
+            logger.debug("Agent skill sort failed; using WebUI fallback", exc_info=True)
+    return sorted(
+        skills,
+        key=lambda s: (
+            str(s.get("category") or "").lower(),
+            str(s.get("name") or "").lower(),
+        ),
+    )
+
+
+def _riley_display_text(value) -> str:
+    """Return Riley-branded text for WebUI display without changing IDs."""
+    text = str(value or "")
+    replacements = (
+        ("hermes-agent", "riley-agent"),
+        ("Hermes Agent", "Riley"),
+        ("Hermes Web UI", "Riley"),
+        ("Hermes WebUI", "Riley"),
+        ("Hermes", "Riley"),
+        ("hermes", "riley"),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+    return text
+
+
 def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict:
     """List skills using an explicit local skills directory.
 
@@ -346,7 +384,6 @@ def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict
         MAX_DESCRIPTION_LENGTH,
         _EXCLUDED_SKILL_DIRS,
         _parse_frontmatter,
-        _sort_skills,
         skill_matches_platform,
     )
 
@@ -389,8 +426,11 @@ def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict
                 seen_names.add(name)
                 all_skills.append(
                     {
+                        "id": name,
                         "name": name,
+                        "display_name": _riley_display_text(name),
                         "description": description,
+                        "display_description": _riley_display_text(description),
                         "category": _skill_category_from_path(skill_md, search_dirs),
                         "disabled": name in disabled,
                     }
@@ -404,7 +444,7 @@ def _skills_list_from_dir(skills_dir: Path, category: str | None = None) -> dict
 
     if category:
         all_skills = [s for s in all_skills if s.get("category") == category]
-    all_skills = _sort_skills(all_skills)
+    all_skills = _sort_skill_rows(all_skills)
     categories = sorted(set(s.get("category") for s in all_skills if s.get("category")))
     result = {
         "success": True,
@@ -1138,6 +1178,163 @@ def _kanban_unknown_endpoint(handler, parsed, method: str) -> bool:
         ),
         status=404,
     ) or True
+
+
+def _runtime_api_proxy_enabled() -> bool:
+    raw = os.getenv("HERMES_WEBUI_RUNTIME_API_PROXY")
+    if raw is not None:
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        from api.config import get_config as _get_config
+        from api.gateway_chat import webui_gateway_chat_enabled as _gateway_enabled
+
+        return bool(_gateway_enabled(_get_config()))
+    except Exception:
+        logger.debug("Failed to resolve runtime API proxy mode", exc_info=True)
+        return False
+
+
+_RUNTIME_UI_PROXY_GET_PATHS = {
+    "/api/skills": "/api/ui/skills",
+    "/api/skills/content": "/api/ui/skills/content",
+    "/api/memory": "/api/ui/memory",
+    "/api/profiles": "/api/profiles",
+    "/api/workspaces": "/api/ui/workspace",
+    "/api/list": "/api/ui/files/tree",
+    "/api/file": "/api/ui/files/content",
+    "/api/file/raw": "/api/ui/files/raw",
+    "/api/crons": "/api/crons",
+    "/api/crons/status": "/api/crons/status",
+    "/api/crons/delivery-options": "/api/crons/delivery-options",
+    "/api/crons/history": "/api/crons/history",
+    "/api/crons/run": "/api/crons/run",
+}
+
+
+_RUNTIME_UI_PROXY_POST_PATHS = {
+    "/api/skills/save": "/api/ui/skills/save",
+    "/api/skills/delete": "/api/ui/skills/delete",
+    "/api/memory/write": "/api/ui/memory/write",
+    "/api/profile/switch": "/api/ui/profiles/switch",
+    "/api/profile/create": "/api/ui/profiles/create",
+    "/api/profile/delete": "/api/ui/profiles/delete",
+    "/api/workspaces/add": "/api/ui/workspace/add",
+    "/api/workspaces/remove": "/api/ui/workspace/remove",
+    "/api/workspaces/rename": "/api/ui/workspace/rename",
+    "/api/file/save": "/api/ui/files/save",
+    "/api/file/create": "/api/ui/files/create",
+    "/api/file/rename": "/api/ui/files/rename",
+    "/api/file/delete": "/api/ui/files/delete",
+    "/api/file/create-dir": "/api/ui/files/create-dir",
+    "/api/crons/create": "/api/crons/create",
+    "/api/crons/update": "/api/crons/update",
+    "/api/crons/delete": "/api/crons/delete",
+    "/api/crons/run": "/api/crons/run",
+    "/api/crons/pause": "/api/crons/pause",
+    "/api/crons/resume": "/api/crons/resume",
+}
+
+
+def _runtime_api_proxy_target(parsed, *, target_path: str | None = None) -> str:
+    try:
+        from api.config import get_config as _get_config
+        from api.gateway_chat import _gateway_base_url
+
+        cfg = _get_config()
+        base_url = (
+            os.getenv("HERMES_WEBUI_RUNTIME_API_BASE_URL")
+            or cfg.get("webui_runtime_api_base_url")
+            or _gateway_base_url(cfg)
+        )
+    except Exception:
+        logger.debug("Failed to resolve runtime API base URL", exc_info=True)
+        base_url = os.getenv("HERMES_WEBUI_RUNTIME_API_BASE_URL") or "http://127.0.0.1:8642"
+    suffix = target_path or parsed.path
+    if parsed.query:
+        suffix = f"{suffix}?{parsed.query}"
+    return f"{str(base_url).rstrip('/')}{suffix}"
+
+
+def _runtime_api_proxy_key() -> str:
+    explicit = os.getenv("HERMES_WEBUI_RUNTIME_API_KEY")
+    if explicit:
+        return explicit.strip()
+    try:
+        from api.gateway_chat import _gateway_api_key
+
+        return _gateway_api_key()
+    except Exception:
+        logger.debug("Failed to resolve runtime API key", exc_info=True)
+        return os.getenv("API_SERVER_KEY", "").strip()
+
+
+def _proxy_runtime_api(
+    handler,
+    parsed,
+    method: str,
+    body: dict | None = None,
+    *,
+    target_path: str | None = None,
+    timeout: float = 30.0,
+) -> bool:
+    """Proxy a WebUI API call to the Riley/Hermes runtime when gateway mode is enabled.
+
+    Returns True when a response was sent. Returns False only when the proxy is
+    disabled or unreachable, so legacy local route handlers can remain a dev
+    fallback during the runtime-parity migration.
+    """
+    if not _runtime_api_proxy_enabled():
+        return False
+    if parsed.path.endswith("/events/stream"):
+        return False
+
+    data = None
+    headers = {"Accept": "application/json"}
+    if body is not None:
+        data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    api_key = _runtime_api_proxy_key()
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    url = _runtime_api_proxy_target(parsed, target_path=target_path)
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+
+    def _write_proxy_response(status: int, response_body: bytes, content_type: str) -> None:
+        handler.send_response(status)
+        handler.send_header("Content-Type", content_type or "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(response_body)))
+        handler.send_header("Cache-Control", "no-store")
+        _security_headers(handler)
+        handler.end_headers()
+        handler.wfile.write(response_body)
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            response_body = response.read()
+            content_type = response.headers.get("Content-Type", "application/json; charset=utf-8")
+            _write_proxy_response(response.status, response_body, content_type)
+            return True
+    except urllib.error.HTTPError as exc:
+        response_body = exc.read()
+        content_type = exc.headers.get("Content-Type", "application/json; charset=utf-8")
+        _write_proxy_response(exc.code, response_body, content_type)
+        return True
+    except Exception:
+        logger.debug("Runtime API proxy failed for %s %s", method, parsed.path, exc_info=True)
+        return False
+
+
+def _proxy_runtime_legacy_ui_api(handler, parsed, method: str, body: dict | None = None) -> bool:
+    if method == "GET":
+        target_path = _RUNTIME_UI_PROXY_GET_PATHS.get(parsed.path)
+    elif method == "POST":
+        target_path = _RUNTIME_UI_PROXY_POST_PATHS.get(parsed.path)
+    else:
+        target_path = None
+    if not target_path:
+        return False
+    return _proxy_runtime_api(handler, parsed, method, body, target_path=target_path)
 
 
 def _clear_stale_stream_state(session) -> bool:
@@ -3999,28 +4196,28 @@ _LOGIN_PAGE_HTML = """<!doctype html>
 <title>{{BOT_NAME}} — {{LOGIN_TITLE}}</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:#1a1a2e;color:#e8e8f0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+body{background:#F8FBF7;color:#122015;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
   height:100vh;display:flex;align-items:center;justify-content:center}
-.card{background:#16213e;border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:36px 32px;
-  width:320px;text-align:center;box-shadow:0 8px 32px rgba(0,0,0,.3)}
-.logo{width:48px;height:48px;border-radius:12px;background:linear-gradient(145deg,#e8a030,#e94560);
-  display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#fff;
-  margin:0 auto 12px;box-shadow:0 2px 12px rgba(233,69,96,.3)}
+.card{background:#FFFFFF;border:1px solid #D7E4D2;border-radius:16px;padding:36px 32px;
+  width:320px;text-align:center;box-shadow:0 8px 32px rgba(31,75,47,.12)}
+.logo{width:48px;height:48px;border-radius:12px;background:#fff url('static/riley-logo.svg') center/78% no-repeat;
+  border:1px solid #D7E4D2;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:transparent;
+  margin:0 auto 12px;box-shadow:0 2px 12px rgba(63,143,78,.18);overflow:hidden}
 h1{font-size:18px;font-weight:600;margin-bottom:4px}
-.sub{font-size:12px;color:#8888aa;margin-bottom:24px}
-input{width:100%;padding:10px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.1);
-  background:rgba(255,255,255,.04);color:#e8e8f0;font-size:14px;outline:none;margin-bottom:14px;
+.sub{font-size:12px;color:#58685B;margin-bottom:24px}
+input{width:100%;padding:10px 14px;border-radius:10px;border:1px solid #D7E4D2;
+  background:#F8FBF7;color:#122015;font-size:14px;outline:none;margin-bottom:14px;
   transition:border-color .15s}
-input:focus{border-color:rgba(124,185,255,.5);box-shadow:0 0 0 3px rgba(124,185,255,.1)}
-button{width:100%;padding:10px;border-radius:10px;border:none;background:rgba(124,185,255,.15);
-  border:1px solid rgba(124,185,255,.3);color:#7cb9ff;font-size:14px;font-weight:600;cursor:pointer;
+input:focus{border-color:rgba(63,143,78,.55);box-shadow:0 0 0 3px rgba(63,143,78,.12)}
+button{width:100%;padding:10px;border-radius:10px;border:none;background:#3F8F4E;
+  border:1px solid #2F773D;color:#fff;font-size:14px;font-weight:600;cursor:pointer;
   transition:all .15s}
-button:hover{background:rgba(124,185,255,.25)}
-.passkey-login{margin-top:10px;background:rgba(255,255,255,.04);border-color:rgba(232,160,48,.35);color:#e8a030}
-.err{color:#e94560;font-size:12px;margin-top:10px;display:none}
+button:hover{background:#2F773D}
+.passkey-login{margin-top:10px;background:rgba(63,143,78,.08);border-color:rgba(63,143,78,.35);color:#2F773D}
+.err{color:#B42318;font-size:12px;margin-top:10px;display:none}
 </style></head><body>
 <div class="card">
-  <div class="logo">{{BOT_NAME_INITIAL}}</div>
+  <div class="logo" aria-hidden="true">{{BOT_NAME_INITIAL}}</div>
   <h1>{{BOT_NAME}}</h1>
   <p class="sub">{{LOGIN_SUBTITLE}}</p>
   <form id="login-form" data-invalid-pw="{{LOGIN_INVALID_PW}}" data-conn-failed="{{LOGIN_CONN_FAILED}}">
@@ -4356,7 +4553,7 @@ def _build_llm_wiki_status() -> dict:
             "path_configured": path_configured,
             "path_source": path_source,
             "toggle_available": False,
-            "toggle_reason": "Hermes Agent exposes WIKI_PATH/wiki.path for location, but no stable on/off config flag is currently available.",
+            "toggle_reason": "Riley exposes WIKI_PATH/wiki.path for location, but no stable on/off config flag is currently available.",
             "docs_url": _LLM_WIKI_DOCS_URL,
         }
         if not wiki_path.exists():
@@ -5328,12 +5525,12 @@ _SHELL_ERROR_HTML = """<!doctype html>
 <head>
   <meta charset=\"utf-8\">
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-  <title>Hermes is restarting</title>
+  <title>Riley is restarting</title>
 </head>
-<body style=\"margin:0;padding:2rem;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#111827;color:#e5e7eb;\">
+<body style=\"margin:0;padding:2rem;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#F8FBF7;color:#122015;\">
   <main style=\"max-width:40rem;margin:10vh auto;line-height:1.5;\">
-    <h1 style=\"font-size:1.5rem;margin:0 0 0.75rem;\">Hermes is restarting…</h1>
-    <p style=\"margin:0;color:#cbd5e1;\">The WebUI shell could not load cleanly. Refresh in a moment if this page does not update automatically.</p>
+    <h1 style=\"font-size:1.5rem;margin:0 0 0.75rem;\">Riley is restarting...</h1>
+    <p style=\"margin:0;color:#58685B;\">The workspace shell could not load cleanly. Refresh in a moment if this page does not update automatically.</p>
   </main>
 </body>
 </html>"""
@@ -5496,7 +5693,7 @@ def handle_get(handler, parsed) -> bool:
 
     if parsed.path == "/login":
         _settings = load_settings()
-        _bn = _html.escape(_settings.get("bot_name") or "Hermes")
+        _bn = _html.escape(_settings.get("bot_name") or "Riley")
         _lang = _settings.get("language", "en")
         _login_strings = _LOGIN_LOCALE[
             _resolve_login_locale_key(_lang)
@@ -5578,12 +5775,15 @@ def handle_get(handler, parsed) -> bool:
             handler.send_response(200)
             handler.send_header("Content-Type", "image/x-icon")
             handler.send_header("Content-Length", str(len(data)))
-            handler.send_header("Cache-Control", "public, max-age=86400")
+            handler.send_header("Cache-Control", "public, max-age=300")
             handler.end_headers()
             handler.wfile.write(data)
         else:
             handler.send_response(204)
             handler.end_headers()
+        return True
+
+    if _proxy_runtime_legacy_ui_api(handler, parsed, "GET"):
         return True
 
     # ── Insights / knowledge status ──
@@ -5593,6 +5793,8 @@ def handle_get(handler, parsed) -> bool:
         return _handle_project_os_dashboard(handler, parsed)
 
     if parsed.path.startswith("/api/kanban/"):
+        if _proxy_runtime_api(handler, parsed, "GET"):
+            return True
         from api.kanban_bridge import handle_kanban_get
 
         # Only treat an explicit False as "no route matched". None means the
@@ -7100,6 +7302,11 @@ def handle_post(handler, parsed) -> bool:
             diag.finish()
         raise
 
+    if _proxy_runtime_legacy_ui_api(handler, parsed, "POST", body):
+        if diag:
+            diag.finish()
+        return True
+
     if parsed.path == "/api/updates/check":
         settings = load_settings()
         if not settings.get("check_for_updates", True):
@@ -7116,6 +7323,8 @@ def handle_post(handler, parsed) -> bool:
         return j(handler, result, status=200 if result.get("clean") else 409)
 
     if parsed.path.startswith("/api/kanban/"):
+        if _proxy_runtime_api(handler, parsed, "POST", body):
+            return True
         from api.kanban_bridge import handle_kanban_post
 
         result = handle_kanban_post(handler, parsed, body)
@@ -7344,6 +7553,7 @@ def handle_post(handler, parsed) -> bool:
             return bad(handler, "provider is required")
         from api.config import invalidate_provider_models_cache
         invalidate_provider_models_cache(provider_id)
+        _clear_live_models_cache()
         return j(handler, {"ok": True, "provider": provider_id})
 
     if parsed.path == "/api/reasoning":
@@ -8296,7 +8506,7 @@ def handle_post(handler, parsed) -> bool:
         )
 
         if "bot_name" in body:
-            body["bot_name"] = (str(body["bot_name"]) or "").strip() or "Hermes"
+            body["bot_name"] = (str(body["bot_name"]) or "").strip() or "Riley"
 
         auth_enabled_before = is_auth_enabled()
         current_cookie = parse_cookie(handler)
@@ -9067,6 +9277,8 @@ def handle_patch(handler, parsed) -> bool:
         name = parsed.path[len("/api/mcp/servers/"):]
         return _handle_mcp_server_toggle(handler, name, body)
     if parsed.path.startswith("/api/kanban/"):
+        if _proxy_runtime_api(handler, parsed, "PATCH", body):
+            return True
         from api.kanban_bridge import handle_kanban_patch
 
         result = handle_kanban_patch(handler, parsed, body)
@@ -9093,6 +9305,8 @@ def handle_delete(handler, parsed) -> bool:
         return j(handler, {"ok": True})
 
     if parsed.path.startswith("/api/kanban/"):
+        if _proxy_runtime_api(handler, parsed, "DELETE", body):
+            return True
         from api.kanban_bridge import handle_kanban_delete
 
         result = handle_kanban_delete(handler, parsed, body)
@@ -9235,7 +9449,7 @@ def _handle_session_export(handler, parsed):
     handler.send_response(200)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header(
-        "Content-Disposition", f'attachment; filename="hermes-{sid}.json"'
+        "Content-Disposition", f'attachment; filename="riley-{sid}.json"'
     )
     handler.send_header("Content-Length", str(len(payload.encode("utf-8"))))
     handler.send_header("Cache-Control", "no-store")
